@@ -7,3 +7,5 @@ __pycache__/
 nuvo_ssh_key*
 kernel.patched*
 helper*.stripped*
+exploit/tlvupdate.modified
+exploit/kernel_attack*

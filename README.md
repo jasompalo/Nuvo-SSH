@@ -9,7 +9,7 @@ Tested on a P200 with:
 - U-Boot firmware with `dofwupdate` USB legacy flashing support
 
 > **Use only on hardware you own or are explicitly authorized to test.**
-> Firmware images, kernel binaries, and private keys are intentionally **not** included in this repository. `exploit/` contains the payload sources and build scripts; you must supply your own dumps of the device's firmware/kernel.
+> The `firmware/` directory includes the stock NuVo firmware image and prebuilt modified images for a complete recovery/build package. Stock firmware is proprietary to NuVo/Legrand — verify you have redistribution rights before publishing this repository publicly. Private keys are **not** included.
 
 ---
 
@@ -29,20 +29,45 @@ Tested on a P200 with:
 ```text
 nuvo-p200-root/
 ├── README.md
+├── BUILDING.md              # full build tutorial from the included stock image
 ├── .gitignore
+├── firmware/
+│   ├── README.md            # image descriptions, hashes, usage
+│   ├── stock/
+│   │   ├── tlvupdate        # official complete stock TLV image
+│   │   └── uImage           # stock kernel uImage
+│   └── modified/
+│       ├── tlvupdate        # full modified TLV (only kernel chunk replaced)
+│       ├── uImage           # modified kernel uImage (payload5 + helper3)
+│       └── embedded_authorized_key.pub
 ├── scripts/
 │   ├── connect_nuvo.sh      # SSDP discovery + SSH wrapper
 │   └── nuvo_led.sh          # front-panel RGB LED control + rainbow mode
 └── exploit/
-    ├── build.sh             # builds helper3 + payload5 + patched uImage
+    ├── build.sh             # builds helper3 + payload5 + patched uImage + full TLV
     ├── payload5.c           # init_post hook payload (mounts tmpfs, writes helper)
     ├── helper3.c            # user-mode ELF run as init; root listeners + persistence
     ├── entry.s              # payload entry wrapper (ARM)
     ├── data3.s / data5.s    # .incbin "nuvo_ssh_key.pub"
-    ├── build_kernel_tlv.py  # patches vmlinux/zImage/uImage (needs local blobs)
+    ├── extract_stock.py     # extract stock kernel.bin + vmlinux.bin from tlvupdate
+    ├── patch_full_tlv.py    # build full modified TLV from stock + patched kernel
+    ├── tlv_common.py        # TLV parser/validator
+    ├── build_kernel_tlv.py  # patches vmlinux/zImage/uImage
     ├── zimage_build.py      # rebuilds zImage with correct relocation table
     └── fixenv.sh            # U-Boot env changes for safe direct NAND boot
 ```
+
+### Included firmware images
+
+| File | Description | SHA-256 |
+|---|---|---|
+| `firmware/stock/tlvupdate` | Official complete stock TLV (72,911,292 bytes) | `f50db06b6f3fc6f0e2f2d578c4cc1b4dd096fea5b292049fa005ef017ad40490` |
+| `firmware/stock/uImage` | Stock kernel uImage | `f7110ef0cb157cf51e835c852af66ce7dcc41d72dd0220cc3a6e43ecb6a67ec6` |
+| `firmware/modified/uImage` | Patched kernel uImage (payload5 + helper3) | `c566e4855cf841ab892c9f7c76de7ef0e778e4b7af755488dc2d26b297fb2ffe` |
+| `firmware/modified/tlvupdate` | Complete modified TLV (only kernel chunk changed) | `2ef768a5a287a7b994d2b9e462713a73680023c40882626541e614585dd0330b` |
+| `firmware/modified/embedded_authorized_key.pub` | Public key embedded in prebuilt modified images | `075f7373e28d6cccc11a1a0be91539b5d5c3fd2d6f55765f8db296c1fea8f312` |
+
+The prebuilt modified images embed `embedded_authorized_key.pub`; its private key is not published. Use your own key by rebuilding with `exploit/build.sh` (see [`BUILDING.md`](BUILDING.md)).
 
 ---
 
@@ -173,29 +198,25 @@ Payload/heap layout in the patched kernel:
 - `helper3` ELF is embedded at `0xc0091c00`..`~0xc0092aa0` (within the same unused function body)
 - `init_post` BL is written at `0xc036ed24` → `0xc0091430`
 
-### Building the patched kernel
+### Building the patched kernel and full TLV
 
-No firmware or binaries are committed. Place your own local files in `exploit/`:
-
-- `vmlinux.bin` — decompressed kernel (4,837,056 bytes on this build)
-- `kernel.bin` — stock kernel `uImage` extracted from the device / official update
-- `tlvupdate` — official update image (used for TLV header/version metadata)
-- `nuvo_ssh_key.pub` — the public key to embed
-
-Then:
+The included `firmware/stock/tlvupdate` is enough to reproduce everything. Full step-by-step tutorial: [`BUILDING.md`](BUILDING.md). Short version:
 
 ```sh
 cd exploit
-# Optional: put your private key in ~/.ssh/nuvo_p200_key and copy its public half:
+python3 extract_stock.py ../firmware/stock/tlvupdate .   # -> kernel.bin, vmlinux.bin
+cp ../firmware/stock/tlvupdate .
 cp ~/.ssh/nuvo_p200_key.pub nuvo_ssh_key.pub
 ./build.sh
 ```
 
-`build.sh` produces `exploit/kernel.patched.bin` (the new `uImage`). It uses:
+`build.sh` produces:
 
-- `arm-none-eabi-gcc/as/ld/objcopy`
-- Python 3 with standard library
-- `zimage_build.py` to rebuild the zImage relocation table correctly
+- `exploit/kernel.patched.bin` — the new `uImage`
+- `exploit/tlvupdate.modified` — complete modified TLV (stock TLV with only the kernel chunk replaced)
+- `exploit/kernel_attack.tlvupdate` — optional single-chunk kernel TLV
+
+It uses `arm-none-eabi-gcc/as/ld/objcopy`, Python 3, `extract_stock.py`, `build_kernel_tlv.py`, `zimage_build.py`, and `patch_full_tlv.py`. Prebuilt copies of the stock and modified images are in [`firmware/`](firmware/README.md).
 
 ### Preparing and using the USB stick
 
@@ -281,7 +302,7 @@ After this, the USB stick is no longer needed for boot and can be removed.
 - **Emergency shell listeners**: the helper kernel starts unauthenticated root shells on ports **2323, 2324, 2325, 2222, 2223** on every boot. They are useful as recovery access while on a direct Mac-to-player Ethernet link. **Do not connect this device to an untrusted LAN while those listeners are active.**
 - To remove them, flash the stock kernel after your SSH key is persisted in the rootfs; the key continues to work through Dropbear on port 22. (Keep the USB recovery stick with `dofwupdate` + stock `uImage` accessible if needed.)
 - Dropbear `-s` disables password auth; the patched `/etc/shadow` password (`nuvoaccess`) is a secondary fallback only if you later start Dropbear without `-s`.
-- Do not commit private keys, firmware blobs, or full NAND dumps. `.gitignore` excludes `nuvo_ssh_key*`, `*.bin`, `*.elf`, `*.o`, `*.tlvupdate`, and generated `kernel.patched*`.
+- Never commit private keys or full NAND dumps. `.gitignore` excludes `nuvo_ssh_key*`, `exploit/` build outputs (`*.o`, `*.elf`, `*.bin`, `*.tlvupdate`, `kernel.patched*`, `exploit/tlvupdate.modified`, `exploit/kernel_attack*`), and helper build intermediates. The only firmware binaries tracked are the reviewed images under `firmware/`.
 
 ---
 
