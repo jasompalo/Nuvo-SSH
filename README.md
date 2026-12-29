@@ -1,15 +1,13 @@
-# NuVo P200 (Tesla) Root & LED Toolkit
+# NuVo P200 Root and an LED changer
 
-Tools and notes from rooting a **NuVo P200 / Tesla** wireless zone player (`OMAP3` / `Linux 2.6.37`) over its external USB port, getting persistent key-only SSH access as `root`, making the boot path reboot-safe, and controlling the front-panel RGB LED.
+Tools and notes from rooting a **NuVo P200 / Tesla** wireless zone player (`OMAP3` / `Linux 2.6.37`) over its external USB port, getting persistent key-only SSH access as `root`, making the boot path reboot-safe.
 
 Tested on a P200 with:
 
 - MAC `00:25:ED:1C:12:B9` (eth0 / hostname `nu-0025ed1c12b9`)
 - Linux `2.6.37` (custom Tesla build, `armv7l`)
 - U-Boot firmware with `dofwupdate` USB legacy flashing support
-
-> **Use only on hardware you own or are explicitly authorized to test.**
-> The `firmware/` directory includes the stock NuVo firmware image and prebuilt modified images for a complete recovery/build package. Stock firmware is proprietary to NuVo/Legrand — verify you have redistribution rights before publishing this repository publicly. Private keys are **not** included.
+> The `firmware/` directory includes the stock NuVo firmware image and prebuilt modified images for a complete recovery/build package. I did **NOT** include private keys.
 
 ---
 
@@ -19,7 +17,7 @@ Tested on a P200 with:
 - **Persistence across reboot**: the rootfs is remounted rw and the key is installed in both OpenSSH and Dropbear locations.
 - **Boot-loop-safe U-Boot environment**: bypasses the `tlv_boot` boot-count/factory-reset path that otherwise erases the database partition after repeated failed boots.
 - **USB recovery still works**: `bootcmd` checks for `dofwupdate` on USB before falling through to direct NAND boot.
-- **Front-panel RGB LED control** via the CAP1166 LED class, including solid colors, custom RGB, blink/breathe/heartbeat, and a smooth rainbow mode.
+- **Front-panel RGB LED control** via the CAP1166 LED class, including numerous modes.
 - **Auto-discovery over Ethernet**: `scripts/connect_nuvo.sh` finds the player's changing link-local IP via SSDP and opens SSH.
 
 ---
@@ -106,9 +104,9 @@ NUVO_KEY=~/.ssh/my_key     # private key path
 ```
 
 Notes:
-
+- Does anyone even read these?
 - SSH banner takes about 10 seconds to arrive on this Dropbear/kernel; the script uses `ConnectTimeout=30`.
-- Legacy SSH algorithms are required (`diffie-hellman-group1-sha1`, `ssh-rsa`); the wrapper passes them for you.
+- Legacy SSH algorithms are required (`diffie-hellman-group1-sha1`, `ssh-rsa`), however the wrapper runs it for you.
 - `connect_nuvo.sh` waits up to ~20 seconds for the interface to obtain a `169.254.x.x` address (macOS may briefly have no IPv4 while DHCP times out after a link change).
 
 ### 3. Control the LED
@@ -151,15 +149,6 @@ Brightness is `0–255` per channel. Available triggers: `none`, `timer`, `heart
 ./scripts/nuvo_led.sh green
 ```
 
-How rainbow mode works:
-
-- `nuvo_led.sh` uploads `/tmp/nuvo_rainbow.sh` to the player.
-- It runs in the background (`nohup`) so it survives SSH disconnect.
-- It cycles 120 HSV hue steps (red → yellow → green → cyan → blue → magenta → red), writing the three sysfs brightness files and sleeping with BusyBox `usleep`.
-- It stops on reboot and can be stopped any time with `rainbow-stop` or by setting another color.
-
-Note: the NuVo services may override the LED on zone state changes, and the color resets on reboot. Re-run the script as needed.
-
 ---
 
 ## Rooting overview (how it was done)
@@ -200,29 +189,13 @@ Payload/heap layout in the patched kernel:
 
 ### Building the patched kernel and full TLV
 
-The included `firmware/stock/tlvupdate` is enough to reproduce everything. Full step-by-step tutorial: [`BUILDING.md`](BUILDING.md). Short version:
-
-```sh
-cd exploit
-python3 extract_stock.py ../firmware/stock/tlvupdate .   # -> kernel.bin, vmlinux.bin
-cp ../firmware/stock/tlvupdate .
-cp ~/.ssh/nuvo_p200_key.pub nuvo_ssh_key.pub
-./build.sh
-```
-
-`build.sh` produces:
-
-- `exploit/kernel.patched.bin` — the new `uImage`
-- `exploit/tlvupdate.modified` — complete modified TLV (stock TLV with only the kernel chunk replaced)
-- `exploit/kernel_attack.tlvupdate` — optional single-chunk kernel TLV
-
-It uses `arm-none-eabi-gcc/as/ld/objcopy`, Python 3, `extract_stock.py`, `build_kernel_tlv.py`, `zimage_build.py`, and `patch_full_tlv.py`. Prebuilt copies of the stock and modified images are in [`firmware/`](firmware/README.md).
+The included `firmware/stock/tlvupdate` is enough to reproduce everything. Full step-by-step tutorial: [`BUILDING.md`](BUILDING.md). 
 
 ### Preparing and using the USB stick
 
 Requirements:
 
-- USB 2.0 stick, <= 8 GB
+- USB 2.0 stick, ~8GB is enough
 - **MBR partition table + FAT32** filesystem (verified with `diskutil`: `FDisk_partition_scheme`, `DOS_FAT_32`; `diskutil verifyVolume` exit 0)
 - Put at the root:
   - `uImage` — the patched `kernel.patched.bin`
@@ -230,9 +203,9 @@ Requirements:
 
 Procedure:
 
-1. Power off the player completely (back switch off; unplug power 30–60 s).
+1. Power off the player completely, disconnect its cable and wait about 30s
 2. Insert the USB stick into the player's USB port.
-3. Power on.
+3. Reconnect the cable and wait for it to boot
 4. LED sequence: white → ~6× green flash (U-Boot flashing kernel) → white blinking (boot) → solid green.
 5. Once booted, find it with `scripts/connect_nuvo.sh` or test the emergency ports 2323/2324/2325/2222/2223.
 
@@ -265,36 +238,6 @@ What this does:
 
 After this, the USB stick is no longer needed for boot and can be removed.
 
-### Fallback / recovery notes
-
-- Keep a **stock kernel `uImage`** and the **known-good payload kernel** on your Mac as backups (`uImage.stock`, `uImage.payload2-good`) and a copy of the U-Boot env dump.
-- If the kernel ever fails to boot and you have a USB stick with `dofwupdate` + a known-good `uImage`, U-Boot's `bootcmd` above will reflash and boot it on power-up (legacy `flashall` runs before `nandboot`).
-- To restore the original env from Linux on the device (if still booted), use `flash_erase`/`nandwrite` from mtd-utils with `/home/root/mtd2-backup.bin`, or write it through U-Boot if recovery permits. Do not edit the env without preserving its CRC.
-
----
-
-## Hardware / software specs collected over SSH
-
-| Item | Value |
-|---|---|
-| Model | NuVo P200 / Tesla zone player (`tesla_p200` sound card, Tesla PM daughter board HWID 0x02 REV 0x00) |
-| Hostname | `nu-0025ed1c12b9` (dynamic from MAC; `/etc/hostname` = `nuvo-tesla`) |
-| SoC | TI OMAP3 platform (`OMAP3 Beagle Board`, `armv7l`) |
-| CPU | ARM Cortex-A8 (ARM part `0xc08`, r3p2), 1 core, ~1 GHz, NEON/VFPv3/Thumb-2 |
-| RAM | 124,156 kB (~121 MiB usable; `mem=127M`), no swap |
-| NAND | 256 MiB total, 2048-byte pages, 128 KiB erase blocks |
-| MTD layout | `x-loader` 128K, `u-boot` 1.5M, `u-boot-env` 512K, `constants` 512K, `database` 63M (UBI), `kernel` 5.5M, `rootfs` 90M (UBI), `download` 95M |
-| Rootfs | UBIFS, 76.7M size / 62.6M used (82%) |
-| Database | UBIFS, 53.0M size |
-| Network | SMSC95xx USB Ethernet, 100 Mbps full duplex, MAC `00:25:ED:1C:12:B9`, MTU 1492 |
-| Wi-Fi hardware | Ralink RT3572 USB adapter (`148f:3572`, no active wireless interface in default config) |
-| Bluetooth | CSR Bluetooth USB (`0a12:9034`) |
-| Audio | ALSA cards: `Loopback` (card 0), `tesla_p200` (card 1) |
-| I²C | TPS65910 PMIC (`1-002d`), WM8737 ADC (`2-001a`), TAS5504 (`2-001b`), CAP1166 touchkey/LED (`2-002c`), PCA9554 GPIO (`2-0038`), LM75 temp (`2-0048`) |
-| Kernel | Linux `2.6.37` `#2 PREEMPT` (built Oct 30 2025, GCC 4.7.2), Tesla version `00000001.00000000.000000a6.09c84647` |
-| Userland | Poky 8.0 / Yocto 1.3, BusyBox 1.20.2, Dropbear 2012.55 (key-only `-s`) |
-| Services | nSDK, systemMgmt, player, multiRoomClient/Server, services, nuvoUIMenu, webserver, nuvodatabase, nuvoApi, spotify, kernelLog, syncer, nsdk_streamer, memcached, sddpd, ptpd2, connmand, wpa_supplicant, avahi, dropbear |
-
 ---
 
 ## Security notes
@@ -306,6 +249,10 @@ After this, the USB stick is no longer needed for boot and can be removed.
 
 ---
 
-## License / disclaimer
+## Thanks
 
-No license is specified for this repository. Provided as-is for educational and authorized hardware research; flashing firmware and modifying bootloaders carries risk of bricking. Keep recovery images and U-Boot env backups available before making changes.
+- This would not have been possible without pilot2254 (https://github.com/pilot2254), thanks for giving me a bunch of these
+- AI was used in the making of this readme.md
+
+
+
